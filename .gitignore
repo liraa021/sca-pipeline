@@ -1,0 +1,30 @@
+# GitHub Actions
+/.github/workflows/*.yml.bak
+
+# Policy testing
+/policies/*.rego.bak
+
+# Temporary
+*.tmp
+*.temp
+temp/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+
+# Secrets (never commit!)
+*.pem
+*.key
+*.crt
+.env
+.env.local
