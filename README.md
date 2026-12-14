@@ -1,24 +1,25 @@
-# sca-pipeline 🔒
+# sca-pipeline
 
-[![GitHub Actions](https://github.com/rodrigolira94/sca-pipeline/workflows/SCA/badge.svg)](https://github.com/rodrigolira94/sca-pipeline/actions)
+[![GitHub Actions](https://github.com/liraa021/sca-pipeline/actions/workflows/sca.yml/badge.svg)](https://github.com/liraa021/sca-pipeline/actions)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OPA](https://img.shields.io/badge/Policy-OPA-purple)](https://www.openpolicyagent.org/)
 [![Syft](https://img.shields.io/badge/SBOM-Syft-orange)](https://github.com/anchore/syft)
 [![Grype](https://img.shields.io/badge/Scanner-Grype-red)](https://github.com/anchore/grype)
+[![Cosign](https://img.shields.io/badge/Signing-Cosign-blue)](https://github.com/sigstore/cosign)
 
 **Software Composition Analysis (SCA) pipeline template for GitHub Actions.**
 
-Production-ready supply chain security: SBOM generation → Vulnerability scanning → Policy enforcement → PR comments.
+Production-ready supply chain security: SBOM generation → Vulnerability scanning → Policy enforcement → Attestation → PR comments.
 
 ## ✨ Features
 
-| Stage | Tool | Purpose |
-|---|---|---|
-| **SBOM** | Syft | Generate Software Bill of Materials (SPDX, CycloneDX, JSON) |
-| **Scan** | Grype | Vulnerability scanning with multiple DB sources |
-| **Policy** | OPA | Policy-as-Code enforcement (critical/high/medium/license) |
-| **Attest** | Cosign | Sign SBOMs and scan results (keyless via GitHub OIDC) |
-| **Report** | PR Comments | Annotated PR with findings, SARIF upload to Security tab |
+| Stage | Tool | Purpose | Output |
+|---|---|---|---|
+| **SBOM** | Syft | Generate Software Bill of Materials | SPDX, CycloneDX, JSON |
+| **Scan** | Grype | Vulnerability scanning | SARIF, JSON, Table |
+| **Policy** | OPA | Policy-as-Code enforcement | Pass/Fail, violations |
+| **Attest** | Cosign | Sign SBOMs & scan results | Keyless (GitHub OIDC) |
+| **Report** | PR Comments | Annotated PR with findings | Inline annotations, summary |
 
 ## 🚀 Quick Start
 
@@ -39,7 +40,7 @@ on:
 
 jobs:
   sca:
-    uses: rodrigolira94/sca-pipeline/.github/workflows/sca.yml@main
+    uses: liraa021/sca-pipeline/.github/workflows/sca.yml@main
     secrets: inherit
     with:
       severity-threshold: critical
@@ -70,6 +71,12 @@ warn[msg] {
   input.vulnerability.severity == "High"
   input.vulnerability.published < time.now_ns() - 90*24*60*60*1e9
   msg := sprintf("High CVE %s older than 90 days", [input.vulnerability.id])
+}
+
+# Block non-permissive licenses
+deny[msg] {
+  input.license.type == "non-permissive"
+  msg := sprintf("Non-permissive license: %s", [input.license.name])
 }
 ```
 
@@ -154,15 +161,18 @@ warn[msg] {
 `sca`, `software-composition-analysis`, `syft`, `grype`, `opa`, `github-actions`, `supply-chain-security`, `devsecops`, `ci-cd`, `security`, `containers`, `vulnerability-scanning`
 
 ## 📄 License
+
 MIT License - see [LICENSE](LICENSE) for details.
 
 ## 👤 Author
+
 **Rodrigo Lira** — Cloud Engineer | Platform Engineer | SRE
 - LinkedIn: [linkedin.com/in/liraa021](https://linkedin.com/in/liraa021)
 - Email: rodrigolira94@gmail.com
-- GitHub: [@rodrigolira94](https://github.com/rodrigolira94)
+- GitHub: [@liraa021](https://github.com/liraa021)
 
 ## 🙏 Acknowledgments
+
 - [Syft](https://github.com/anchore/syft) — SBOM generation
 - [Grype](https://github.com/anchore/grype) — Vulnerability scanner
 - [OPA](https://www.openpolicyagent.org/) — Policy engine

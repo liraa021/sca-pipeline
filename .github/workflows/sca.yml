@@ -1,0 +1,237 @@
+name: Software Composition Analysis
+
+on:
+  workflow_call:
+    inputs:
+      severity-threshold:
+        description: 'Minimum severity to fail: critical, high, medium, low'
+        required: false
+        type: string
+        default: 'critical'
+      fail-on-critical:
+        description: 'Fail build on critical vulnerabilities'
+        required: false
+        type: boolean
+        default: true
+      fail-on-high:
+        description: 'Fail build on high vulnerabilities'
+        required: false
+        type: boolean
+        default: false
+      policy-bundle:
+        description: 'Path to OPA policy bundle'
+        required: false
+        type: string
+        default: 'policies/'
+      sarif-upload:
+        description: 'Upload SARIF to GitHub Security tab'
+        required: false
+        type: boolean
+        default: true
+      comment-on-pr:
+        description: 'Post annotated comment on PR'
+        required: false
+        type: boolean
+        default: true
+      sbom-formats:
+        description: 'SBOM output formats (comma-separated)'
+        required: false
+        type: string
+        default: 'spdx-json,cyclonedx-json'
+      grype-db:
+        description: 'Grype vulnerability DB source'
+        required: false
+        type: string
+        default: 'auto'
+    secrets:
+      COSIGN_PRIVATE_KEY:
+        required: false
+      COSIGN_PASSWORD:
+        required: false
+
+jobs:
+  sca:
+    name: SCA Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+      id-token: write
+      packages: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Syft
+        uses: anchore/sbom-action@v0
+        with:
+          format: ${{ inputs.sbom-formats }}
+          output-file: sbom.spdx.json
+          exclude: '**/node_modules/**,**/.git/**,**/vendor/**,**/test/**,**/tests/**'
+
+      - name: Setup Grype
+        uses: anchore/grype-action@v0
+        with:
+          db: ${{ inputs.grype-db }}
+          fail-on-severity: ${{ inputs.severity-threshold }}
+          output: sarif
+          file: grype-results.sarif
+          add-cpes-if-none: true
+          only-fixed: false
+
+      - name: Upload SARIF to GitHub Security
+        if: ${{ inputs.sarif-upload == 'true' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: grype-results.sarif
+          category: sca
+
+      - name: Setup OPA
+        if: ${{ inputs.policy-bundle != '' }}
+        uses: open-policy-agent/opa-action@v1
+        with:
+          version: latest
+          policy: ${{ inputs.policy-bundle }}
+          data: .
+
+      - name: Evaluate OPA Policies
+        if: ${{ inputs.policy-bundle != '' }}
+        run: |
+          # Evaluate policies against Grype results
+          opa eval --data ${{ inputs.policy-bundle }} --input grype-results.sarif "data.sca.policy" --format json > policy-results.json
+          
+          # Check for violations
+          VIOLATIONS=$(jq -r '.result[0].expressions[0].value.deny | length' policy-results.json 2>/dev/null || echo 0)
+          WARNINGS=$(jq -r '.result[0].expressions[0].value.warn | length' policy-results.json 2>/dev/null || echo 0)
+          
+          if [ "$VIOLATIONS" -gt 0 ]; then
+            echo "❌ Policy violations found: $VIOLATIONS"
+            jq -r '.result[0].expressions[0].value.deny[]' policy-results.json
+            exit 1
+          fi
+          
+          if [ "$WARNINGS" -gt 0 ]; then
+            echo "⚠️ Policy warnings: $WARNINGS"
+            jq -r '.result[0].expressions[0].value.warn[]' policy-results.json
+          fi
+
+      - name: Generate SBOM Summary
+        run: |
+          echo "## 📦 SBOM Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Format | File | Size |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|------|------|" >> $GITHUB_STEP_SUMMARY
+          for f in sbom*.json; do
+            SIZE=$(stat -c%s "$f" | numfmt --to=iec)
+            echo "| $(basename $f) | $f | $SIZE |" >> $GITHUB_STEP_SUMMARY
+          done
+
+      - name: Comment on PR
+        if: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '## 🔒 SCA Pipeline Results\n\n';
+            
+            // Read Grype SARIF for summary
+            if (fs.existsSync('grype-results.sarif')) {
+              const sarif = JSON.parse(fs.readFileSync('grype-results.sarif', 'utf8'));
+              const runs = sarif.runs[0];
+              const results = runs.results || [];
+              
+              const critical = results.filter(r => r.level === 'error').length;
+              const high = results.filter(r => r.level === 'warning').length;
+              const medium = results.filter(r => r.level === 'note').length;
+              
+              body += '### 🔍 Vulnerability Summary\n\n';
+              body += '| Severity | Count |\n';
+              body += '|----------|-------|\n';
+              body += `| Critical | ${critical} |\n`;
+              body += `| High | ${high} |\n`;
+              body += `| Medium | ${medium} |\n\n`;
+              
+              if (critical > 0 || high > 0) {
+                body += '⚠️ **Action Required**: Vulnerabilities found above threshold.\n\n';
+              }
+            }
+            
+            // Check policy results
+            if (fs.existsSync('policy-results.json')) {
+              const policy = JSON.parse(fs.readFileSync('policy-results.json', 'utf8'));
+              const deny = policy.result[0]?.expressions[0]?.value?.deny || [];
+              const warn = policy.result[0]?.expressions[0]?.value?.warn || [];
+              
+              if (deny.length > 0) {
+                body += '### ❌ Policy Violations\n\n';
+                deny.forEach(d => body += `- ${d}\n`);
+                body += '\n';
+              }
+              
+              if (warn.length > 0) {
+                body += '### ⚠️ Policy Warnings\n\n';
+                warn.forEach(w => body += `- ${w}\n`);
+                body += '\n';
+              }
+            }
+            
+            body += '---\n*Generated by [SCA Pipeline](https://github.com/liraa021/sca-pipeline)*';
+            
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });
+
+      - name: Sign SBOM with Cosign
+        if: github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: 'latest'
+
+      - name: Sign SBOM
+        if: github.event_name != 'pull_request'
+        run: |
+          cosign sign-blob --yes sbom.spdx.json \
+            --output-signature sbom.spdx.json.sig \
+            --output-certificate sbom.spdx.json.pem \
+            --type spdx
+
+      - name: Upload SBOM Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-artifacts
+          path: |
+            sbom*.json
+            sbom*.json.sig
+            sbom*.json.pem
+            grype-results.sarif
+            policy-results.json
+          retention-days: 90
+
+  release:
+    name: Create Release Assets
+    runs-on: ubuntu-latest
+    needs: sca
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    steps:
+      - name: Download SBOM Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sbom-artifacts
+          path: ./sbom-artifacts
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            ./sbom-artifacts/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
